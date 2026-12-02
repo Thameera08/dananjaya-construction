@@ -1,7 +1,7 @@
 import "server-only";
 import type Decimal from "decimal.js";
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
-import type { ClientPayment, Customer, Invoice, Project, QuotationItem } from "@/db/schema";
+import type { ClientPayment, Customer, Invoice, Project, QuotationItem, QuotationSnapshot } from "@/db/schema";
 import { COMPANY } from "./company";
 import { INVOICE_TYPE_LABELS, PAYMENT_METHOD_LABELS, PAYMENT_TYPE_LABELS } from "./constants";
 import { contractTotals, groupByCategory } from "./finance";
@@ -204,7 +204,7 @@ class Doc {
     this.page.drawLine({ start: { x: M, y: this.y }, end: { x: W - M, y: this.y }, thickness: 1.5, color: ACCENT });
   }
 
-  partyBlock(customer: Customer, project: Project) {
+  partyBlock(customer: Pick<Customer, "name" | "customerCode" | "contactPerson" | "phone" | "address">, project: Pick<Project, "title" | "siteAddress" | "currency">) {
     const top = this.y - 14;
     this.text("BILL TO", M, top, { size: 7.5, bold: true, color: MUTED });
     const left = [
@@ -228,7 +228,7 @@ class Doc {
     this.y = Math.min(top - 12 - left.length * 11, ry) - 4;
   }
 
-  bankBlock(project: Project) {
+  bankBlock(project: Pick<Project, "bankName" | "bankAccountNo" | "bankAccountName">) {
     if (!project.bankName && !project.bankAccountNo) return;
     this.heading("Bank transfer details");
     const rows: [string, string][] = [
@@ -264,14 +264,21 @@ class Doc {
 const less = (v: Parameters<typeof D>[0]) => (D(v).isZero() ? formatLKR(0) : `-${formatLKR(v)}`);
 
 // ─────────────────────────── Quotation ───────────────────────────
-export async function renderQuotationPdf(project: Project, customer: Customer, items: QuotationItem[]) {
+export async function renderQuotationPdf(
+  project: Pick<Project, keyof QuotationSnapshot["project"]>,
+  customer: Customer | QuotationSnapshot["customer"],
+  items: QuotationItem[],
+  opts: { revision?: number } = {},
+) {
   const t = contractTotals(project, items);
-  const doc = await Doc.create(`Quotation ${project.quotationNumber} - ${project.title}`);
+  const rev = opts.revision ? ` Rev ${opts.revision}` : "";
+  const doc = await Doc.create(`Quotation ${project.quotationNumber}${rev} - ${project.title}`);
   doc.letterhead("QUOTATION", [
     ["Quotation No.", project.quotationNumber],
+    ...(opts.revision ? ([["Revision", `Rev ${opts.revision}`]] as [string, string][]) : []),
     ["Date", formatDate(project.quotationDate)],
     ["Valid until", formatDate(project.validUntil)],
-    ["Status", project.status],
+    ...(opts.revision ? [] : ([["Status", project.status]] as [string, string][])),
   ]);
   doc.partyBlock(customer, project);
 

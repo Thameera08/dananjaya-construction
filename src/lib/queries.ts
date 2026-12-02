@@ -17,6 +17,7 @@ import {
   invoices,
   projects,
   quotationItems,
+  quotationSends,
   users,
 } from "@/db/schema";
 import type { ProjectData } from "./finance";
@@ -117,6 +118,12 @@ export async function listUsers() {
     })
     .from(users)
     .orderBy(asc(users.createdAt));
+}
+
+/** Saved copies of every quotation sent for a project, newest first. */
+export async function getQuotationSends(projectId: string) {
+  if (!isUuid(projectId)) return [];
+  return db.select().from(quotationSends).where(eq(quotationSends.projectId, projectId)).orderBy(desc(quotationSends.revision));
 }
 
 /** All inventory items + every stock movement (small tables: one store). */

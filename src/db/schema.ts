@@ -5,6 +5,7 @@ import {
   date,
   index,
   integer,
+  jsonb,
   numeric,
   pgEnum,
   pgTable,
@@ -33,6 +34,7 @@ export const paymentMethodEnum = pgEnum("payment_method", ["CASH", "BANK_TRANSFE
 export const costTypeEnum = pgEnum("cost_type", ["LABOUR", "SUPPLIER", "SUBCONTRACTOR", "OTHER", "PERSONAL", "ASSET"]);
 export const loanRecoveryMethodEnum = pgEnum("loan_recovery_method", ["WAGE_DEDUCTION", "CASH"]);
 export const stockMovementTypeEnum = pgEnum("stock_movement_type", ["IN", "OUT", "ADJUST"]);
+export const sendChannelEnum = pgEnum("send_channel", ["WHATSAPP", "EMAIL", "PRINTED", "OTHER"]);
 
 export type UserRole = (typeof userRoleEnum.enumValues)[number];
 export type QuotationStatus = (typeof quotationStatusEnum.enumValues)[number];
@@ -43,6 +45,7 @@ export type PaymentMethod = (typeof paymentMethodEnum.enumValues)[number];
 export type CostType = (typeof costTypeEnum.enumValues)[number];
 export type LoanRecoveryMethod = (typeof loanRecoveryMethodEnum.enumValues)[number];
 export type StockMovementType = (typeof stockMovementTypeEnum.enumValues)[number];
+export type SendChannel = (typeof sendChannelEnum.enumValues)[number];
 
 // ───────────────────────────── Tables ─────────────────────────────
 export const users = pgTable("users", {
@@ -293,6 +296,37 @@ export const labourLoanRecoveries = pgTable(
   (t) => [index("labour_loan_recoveries_loan_idx").on(t.loanId), check("labour_loan_recoveries_pos", sql`${t.amount} > 0`)],
 );
 
+/** Frozen copy of the quotation as it was when sent, so "what did we send?" is always answerable. */
+export type QuotationSnapshot = {
+  project: Omit<Project, "approvedAt" | "budgetInitializedAt" | "createdAt">;
+  customer: Omit<Customer, "createdAt">;
+  items: QuotationItem[];
+};
+
+/** Every time a quotation goes to the client: who, how, and the exact content (Rev 1, Rev 2…). */
+export const quotationSends = pgTable(
+  "quotation_sends",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    revision: integer("revision").notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
+    channel: sendChannelEnum("channel").notNull(),
+    recipientName: text("recipient_name").notNull(),
+    recipientEmail: text("recipient_email"),
+    recipientPhone: text("recipient_phone"),
+    notes: text("notes"),
+    netTotal: money("net_total").notNull(),
+    snapshot: jsonb("snapshot").$type<QuotationSnapshot>().notNull(),
+    /** Unguessable token for the client's view-only PDF link. NULL = link disabled. */
+    shareToken: text("share_token").unique(),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+  },
+  (t) => [uniqueIndex("quotation_sends_project_rev_uq").on(t.projectId, t.revision)],
+);
+
 /** Materials / tools kept in the store (company-wide, shared across projects). */
 export const inventoryItems = pgTable(
   "inventory_items",
@@ -391,5 +425,6 @@ export type ExpensePayment = typeof expensePayments.$inferSelect;
 export type ExpenseType = typeof expenseTypes.$inferSelect;
 export type LabourLoan = typeof labourLoans.$inferSelect;
 export type LabourLoanRecovery = typeof labourLoanRecoveries.$inferSelect;
+export type QuotationSend = typeof quotationSends.$inferSelect;
 export type InventoryItem = typeof inventoryItems.$inferSelect;
 export type StockMovement = typeof stockMovements.$inferSelect;

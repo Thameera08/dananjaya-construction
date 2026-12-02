@@ -67,4 +67,6 @@ export const INVENTORY_CATEGORIES = ["Paint & Chemicals", "Electrical", "Hardwar
 
 export const STOCK_MOVEMENT_LABELS = { IN: "Stock in", OUT: "Issued to site", ADJUST: "Adjustment" } as const;
 
+export const SEND_CHANNEL_LABELS = { WHATSAPP: "WhatsApp", EMAIL: "Email", PRINTED: "Printed / by hand", OTHER: "Other" } as const;
+
 export const LOAN_RECOVERY_LABELS = { WAGE_DEDUCTION: "Deducted from wages", CASH: "Repaid in cash" } as const;

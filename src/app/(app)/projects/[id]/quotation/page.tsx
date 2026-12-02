@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { CheckCircle2, Download, Pencil, Send, Trash2, Undo2, Plus, Lock } from "lucide-react";
+import { CheckCircle2, Download, Eye, History, Link2, Link2Off, Pencil, Send, Trash2, Undo2, Plus, Lock } from "lucide-react";
 import {
   addQuotationItem,
   reactivateQuotationItem,
@@ -7,20 +7,25 @@ import {
   setQuotationStatus,
   updateQuotationItem,
 } from "@/actions/quotation";
+import { sendQuotation, setShareLink } from "@/actions/quotation-send";
 import { ActionForm, SubmitButton } from "@/components/action-form";
+import { ShareQuotation } from "@/components/share-quotation";
+import { Badge } from "@/components/ui/badge";
 import { Money } from "@/components/money";
 import { Callout, EmptyState, PageSkeleton } from "@/components/page";
 import { buttonVariants } from "@/components/ui/button";
 import { Drawer } from "@/components/ui/drawer";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, Input } from "@/components/ui/form";
+import { Field, Input, Select, Textarea } from "@/components/ui/form";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import type { QuotationItem } from "@/db/schema";
-import { DEFAULT_WORK_CATEGORIES, UNITS } from "@/lib/constants";
+import { sendChannelEnum, type QuotationItem } from "@/db/schema";
+import { DEFAULT_WORK_CATEGORIES, SEND_CHANNEL_LABELS, UNITS } from "@/lib/constants";
 import { requireUser } from "@/lib/dal";
 import { contractTotals, groupByCategory } from "@/lib/finance";
-import { formatQty } from "@/lib/money";
-import { requireProjectData } from "@/lib/queries";
+import { formatLKR, formatQty } from "@/lib/money";
+import { getQuotationSends, requireProjectData } from "@/lib/queries";
+import { buildSnapshot, snapshotFingerprint, whatsappNumber } from "@/lib/quotation-snapshot";
+import { formatDate } from "@/lib/utils";
 import { can } from "@/lib/rbac";
 
 export const metadata = { title: "Quotation" };
@@ -75,7 +80,11 @@ function ItemFields({ item }: { item?: QuotationItem }) {
 async function QuotationContent({ params }: { params: Promise<{ id: string }> }) {
   const user = await requireUser();
   const { id } = await params;
-  const { project, items } = await requireProjectData(id);
+  const { project, customer, items } = await requireProjectData(id);
+  const sends = await getQuotationSends(id);
+  const latest = sends[0];
+  const changedSinceSent = latest ? snapshotFingerprint(buildSnapshot(project, customer, items)) !== snapshotFingerprint(latest.snapshot) : false;
+  const hasItems = items.some((i) => i.isActive);
   const t = contractTotals(project, items);
   const groups = groupByCategory(items);
   const inactive = items.filter((i) => !i.isActive);
@@ -99,13 +108,43 @@ async function QuotationContent({ params }: { params: Promise<{ id: string }> })
         </div>
         <div className="flex flex-wrap gap-2">
           <a href={`/api/projects/${id}/quotation-pdf`} target="_blank" rel="noopener" className={buttonVariants({ variant: "outline", size: "sm" })}>
-            <Download /> Download PDF
+            <Eye /> Preview PDF
           </a>
-          {canEditRole && project.status === "DRAFT" && (
-            <ActionForm action={statusAction} compact>
-              <input type="hidden" name="status" value="SENT" />
-              <SubmitButton size="sm"><Send /> Mark as sent</SubmitButton>
-            </ActionForm>
+          {canEditRole && hasItems && (
+            <Drawer
+              trigger={<><Send /> {sends.length ? "Send again" : "Send quotation"}</>}
+              triggerVariant={project.status === "DRAFT" ? "accent" : "outline"}
+              title={`Send quotation · Rev ${(latest?.revision ?? 0) + 1}`}
+              description={
+                <>
+                  Saves a copy of the quotation exactly as it is now ({formatLKR(t.net)}) and creates a link the client can open without logging in.
+                  {project.status === "DRAFT" ? " The quotation moves to SENT." : ""}
+                </>
+              }
+            >
+              <ActionForm action={sendQuotation.bind(null, id)} className="grid gap-4 sm:grid-cols-2">
+                <Field label="Send to" className="sm:col-span-2">
+                  <Input name="recipientName" required defaultValue={customer.contactPerson ? `${customer.contactPerson} (${customer.name})` : customer.name} />
+                </Field>
+                <Field label="Phone / WhatsApp">
+                  <Input name="recipientPhone" type="tel" defaultValue={customer.phone ?? ""} />
+                </Field>
+                <Field label="Email">
+                  <Input name="recipientEmail" type="email" defaultValue={customer.email ?? ""} />
+                </Field>
+                <Field label="Sent by" className="sm:col-span-2">
+                  <Select name="channel" defaultValue={customer.phone ? "WHATSAPP" : "EMAIL"}>
+                    {sendChannelEnum.enumValues.map((c) => (
+                      <option key={c} value={c}>{SEND_CHANNEL_LABELS[c]}</option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Notes (internal)" className="sm:col-span-2" hint="e.g. what changed in this revision">
+                  <Textarea name="notes" rows={2} />
+                </Field>
+                <SubmitButton variant="accent" className="sm:col-span-2"><Send /> Save &amp; get share link</SubmitButton>
+              </ActionForm>
+            </Drawer>
           )}
           {canEditRole && project.status === "SENT" && (
             <>
@@ -129,6 +168,12 @@ async function QuotationContent({ params }: { params: Promise<{ id: string }> })
           )}
         </div>
       </div>
+
+      {changedSinceSent && latest && (
+        <Callout tone="warn" title={`Changed since Rev ${latest.revision} was sent`}>
+          The client has an older version ({formatLKR(latest.netTotal)}). Use &ldquo;Send again&rdquo; to save and share the latest one.
+        </Callout>
+      )}
 
       {!editable && (
         <Callout tone="info">
@@ -194,6 +239,81 @@ async function QuotationContent({ params }: { params: Promise<{ id: string }> })
                 <TD className="num"><Money value={t.gross} prefix={false} /></TD>
                 {editable && <TD />}
               </TR>
+            </TBody>
+          </Table>
+        )}
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle className="flex items-center gap-2"><History className="size-4 text-accent" /> Sent quotations</CardTitle>
+            <CardDescription>A saved copy of every version sent to the client. These never change, even if the BOQ is edited later.</CardDescription>
+          </div>
+        </CardHeader>
+        {sends.length === 0 ? (
+          <CardContent>
+            <EmptyState title="Not sent yet" icon={<Send />}>
+              {hasItems ? "Use “Send quotation” to save a copy and get a link to share with the client." : "Add BOQ items, then send the quotation."}
+            </EmptyState>
+          </CardContent>
+        ) : (
+          <Table>
+            <THead>
+              <TR>
+                <TH>Revision</TH>
+                <TH>Sent</TH>
+                <TH>To</TH>
+                <TH className="text-right">Net value</TH>
+                <TH className="text-right">PDF / share</TH>
+              </TR>
+            </THead>
+            <TBody>
+              {sends.map((sd) => {
+                const pdfPath = `/api/projects/${id}/quotation-pdf?sendId=${sd.id}`;
+                const fileName = `Quotation-${sd.snapshot.project.quotationNumber.replace(/[^A-Za-z0-9]/g, "")}-Rev${sd.revision}.pdf`;
+                return (
+                  <TR key={sd.id}>
+                    <TD className="whitespace-nowrap">
+                      <span className="font-semibold">Rev {sd.revision}</span>
+                      {sd.id === latest?.id && <Badge tone={changedSinceSent ? "warning" : "success"} className="ml-2">{changedSinceSent ? "Outdated" : "Latest"}</Badge>}
+                    </TD>
+                    <TD className="text-xs whitespace-nowrap">
+                      {formatDate(sd.sentAt)}
+                      <p className="text-muted-foreground">{SEND_CHANNEL_LABELS[sd.channel]}</p>
+                    </TD>
+                    <TD className="text-sm">
+                      {sd.recipientName}
+                      <p className="text-xs text-muted-foreground">{[sd.recipientPhone, sd.recipientEmail].filter(Boolean).join(" · ")}</p>
+                      {sd.notes && <p className="text-xs text-muted-foreground italic">{sd.notes}</p>}
+                    </TD>
+                    <TD className="num font-medium"><Money value={sd.netTotal} prefix={false} /></TD>
+                    <TD>
+                      <div className="flex flex-wrap items-center justify-end gap-1">
+                        <a href={pdfPath} target="_blank" rel="noopener" className={buttonVariants({ variant: "ghost", size: "xs" })}><Eye /> View</a>
+                        <a href={`${pdfPath}&download`} className={buttonVariants({ variant: "ghost", size: "xs" })}><Download /> Download</a>
+                        <ShareQuotation
+                          sharePath={sd.shareToken ? `/api/public/quotation/${sd.shareToken}` : null}
+                          pdfPath={pdfPath}
+                          fileName={fileName}
+                          subject={`Quotation ${sd.snapshot.project.quotationNumber} (Rev ${sd.revision}) - ${sd.snapshot.project.title}`}
+                          message={`Dear ${sd.recipientName},\n\nPlease find our quotation ${sd.snapshot.project.quotationNumber} (Rev ${sd.revision}) for ${sd.snapshot.project.title}. Net value: ${formatLKR(sd.netTotal)}.`}
+                          whatsapp={whatsappNumber(sd.recipientPhone)}
+                          email={sd.recipientEmail}
+                        />
+                        {canEditRole && (
+                          <ActionForm action={setShareLink.bind(null, sd.id)} compact confirm={sd.shareToken ? "Disable the client link? Anyone who has it will no longer be able to open this quotation." : undefined}>
+                            <input type="hidden" name="enable" value={sd.shareToken ? "0" : "1"} />
+                            <SubmitButton size="xs" variant="ghost" title={sd.shareToken ? "Disable the client link" : "Create a new client link"}>
+                              {sd.shareToken ? <><Link2Off /> Disable link</> : <><Link2 /> Enable link</>}
+                            </SubmitButton>
+                          </ActionForm>
+                        )}
+                      </div>
+                    </TD>
+                  </TR>
+                );
+              })}
             </TBody>
           </Table>
         )}
