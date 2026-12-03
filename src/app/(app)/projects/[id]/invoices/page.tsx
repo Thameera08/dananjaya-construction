@@ -1,6 +1,6 @@
 import { Suspense } from "react";
-import { Download, FilePlus2, FileText, HandCoins, Landmark, PiggyBank, Receipt, Scale, Send, Trash2 } from "lucide-react";
-import { createInvoice, deleteInvoice, issueInvoice } from "@/actions/invoices";
+import { Download, FilePlus2, FileText, HandCoins, Landmark, Pencil, PiggyBank, Receipt, Scale, Send, Trash2 } from "lucide-react";
+import { createInvoice, deleteInvoice, issueInvoice, updateInvoice } from "@/actions/invoices";
 import { attachPaymentSlip, createPayment, deletePayment } from "@/actions/payments";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { AttachmentLink } from "@/components/attachment-link";
@@ -22,7 +22,7 @@ import { invoicePaidAmount, projectSummary } from "@/lib/finance";
 import { D, formatLKR, sum } from "@/lib/money";
 import { requireProjectData } from "@/lib/queries";
 import { can } from "@/lib/rbac";
-import { formatDate, todayLK } from "@/lib/utils";
+import { addDays, formatDate, todayLK } from "@/lib/utils";
 
 export const metadata = { title: "Invoices & Receipts" };
 
@@ -45,8 +45,17 @@ async function InvoicesContent({ params }: { params: Promise<{ id: string }> }) 
   const canReceipt = can(user.role, "manageReceipts");
   const canDelete = can(user.role, "deleteFinancialRecords");
   const invById = new Map(data.invoices.map((i) => [i.id, i]));
+  const linkedCount = new Map<string, number>();
+  for (const p of data.payments) if (p.invoiceId) linkedCount.set(p.invoiceId, (linkedCount.get(p.invoiceId) ?? 0) + 1);
   const hasAdvance = data.invoices.some((i) => i.invoiceType === "ADVANCE");
   const finalDefault = s.contract.net.minus(s.collections.totalReceived);
+  const unpaid = data.invoices
+    .filter((i) => (i.status === "ISSUED" || i.status === "PARTIAL") && i.dueDate)
+    .map((i) => ({ inv: i, balance: D(i.amount).minus(invoicePaidAmount(i.id, data.payments)) }))
+    .filter((x) => x.balance.greaterThan(0));
+  const overdueList = unpaid.filter((x) => x.inv.dueDate! < today);
+  const dueSoonList = unpaid.filter((x) => x.inv.dueDate! >= today && x.inv.dueDate! <= addDays(today, 7));
+  const drafts = data.invoices.filter((i) => i.status === "DRAFT");
 
   return (
     <div className="space-y-6">
@@ -69,6 +78,22 @@ async function InvoicesContent({ params }: { params: Promise<{ id: string }> }) 
         />
         <KpiCard label="Client balance" value={<Money value={s.collections.outstandingClientBalance} />} icon={<Scale />} />
       </div>
+
+      {overdueList.length > 0 && (
+        <Callout tone="danger" title={`${overdueList.length} overdue invoice${overdueList.length > 1 ? "s" : ""} · ${formatLKR(sum(overdueList, (x) => x.balance))} outstanding`}>
+          {overdueList.map((x) => `${x.inv.invoiceNumber} (due ${formatDate(x.inv.dueDate)})`).join(", ")}. Follow up with the client and record receipts as they arrive.
+        </Callout>
+      )}
+      {dueSoonList.length > 0 && (
+        <Callout tone="warn" title={`${dueSoonList.length} invoice${dueSoonList.length > 1 ? "s" : ""} due within 7 days`}>
+          {dueSoonList.map((x) => `${x.inv.invoiceNumber} — ${formatLKR(x.balance)} on ${formatDate(x.inv.dueDate)}`).join("; ")}.
+        </Callout>
+      )}
+      {canInvoice && drafts.length > 0 && (
+        <Callout tone="info" title={`${drafts.length} draft invoice${drafts.length > 1 ? "s" : ""} not yet issued`}>
+          Drafts aren&rsquo;t sent to the client and can&rsquo;t receive payments. Use &ldquo;Issue&rdquo; when ready.
+        </Callout>
+      )}
 
       <Card>
         <CardHeader>
@@ -159,14 +184,84 @@ async function InvoicesContent({ params }: { params: Promise<{ id: string }> }) 
                           <Download /> PDF
                         </a>
                         {canInvoice && inv.status === "DRAFT" && (
-                          <>
-                            <ActionForm action={issueInvoice.bind(null, inv.id)} compact>
-                              <SubmitButton size="xs" variant="outline"><Send /> Issue</SubmitButton>
+                          <ActionForm
+                            action={issueInvoice.bind(null, inv.id)}
+                            compact
+                            confirm={{
+                              tone: "default",
+                              title: `Issue ${inv.invoiceNumber}?`,
+                              message: <>The invoice for {formatLKR(inv.amount)} becomes final and can receive client payments.</>,
+                              confirmLabel: "Issue invoice",
+                            }}
+                          >
+                            <SubmitButton size="xs" variant="outline"><Send /> Issue</SubmitButton>
+                          </ActionForm>
+                        )}
+                        {canInvoice && (
+                          <Drawer
+                            trigger={<Pencil />}
+                            triggerVariant="ghost"
+                            triggerSize="icon"
+                            triggerLabel={`Edit ${inv.invoiceNumber}`}
+                            title={`Edit ${inv.invoiceNumber}`}
+                            description={
+                              inv.status === "DRAFT"
+                                ? "Draft invoice: all fields can be changed."
+                                : `${inv.status} invoice: ${formatLKR(paid)} already received, so the amount can't go below that. Re-download the PDF after saving.`
+                            }
+                          >
+                            <ActionForm action={updateInvoice.bind(null, inv.id)} className="grid gap-4 sm:grid-cols-2" keepValues>
+                              <Field label="Invoice type" className="sm:col-span-2">
+                                <Select name="invoiceType" defaultValue={inv.invoiceType}>
+                                  {invoiceTypeEnum.enumValues.map((t) => (
+                                    <option key={t} value={t} disabled={t === "ADVANCE" && hasAdvance && inv.invoiceType !== "ADVANCE"}>
+                                      {INVOICE_TYPE_LABELS[t]}
+                                    </option>
+                                  ))}
+                                </Select>
+                              </Field>
+                              <Field label="Issue date">
+                                <Input type="date" name="issueDate" defaultValue={inv.issueDate} required />
+                              </Field>
+                              <Field label="Due date">
+                                <Input type="date" name="dueDate" defaultValue={inv.dueDate ?? ""} />
+                              </Field>
+                              <Field label="Amount (Rs.)" hint="Clear it and use claim % to recalculate">
+                                <Input name="amount" inputMode="decimal" defaultValue={inv.amount} />
+                              </Field>
+                              <Field label="or claim % of contract" hint="Used only when amount is blank">
+                                <Input name="claimPercent" inputMode="decimal" placeholder="e.g. 15" />
+                              </Field>
+                              <Field label="Notes (printed on the invoice)" className="sm:col-span-2">
+                                <Textarea name="notes" rows={2} defaultValue={inv.notes ?? ""} />
+                              </Field>
+                              <SubmitButton variant="accent" className="sm:col-span-2">Save changes</SubmitButton>
                             </ActionForm>
-                            <ActionForm action={deleteInvoice.bind(null, inv.id)} compact confirm={`Delete draft ${inv.invoiceNumber}?`}>
-                              <SubmitButton size="icon" variant="danger-ghost" aria-label="Delete draft"><Trash2 /></SubmitButton>
-                            </ActionForm>
-                          </>
+                          </Drawer>
+                        )}
+                        {canInvoice && (inv.status === "DRAFT" || canDelete) && (
+                          <ActionForm
+                            action={deleteInvoice.bind(null, inv.id)}
+                            compact
+                            confirm={{
+                              title: `Delete ${inv.invoiceNumber}?`,
+                              message:
+                                inv.status === "DRAFT" ? (
+                                  <>This draft invoice for {formatLKR(inv.amount)} will be permanently removed.</>
+                                ) : (
+                                  <>
+                                    This {inv.status.toLowerCase()} invoice for {formatLKR(inv.amount)} has already been issued to the client.
+                                    {linkedCount.get(inv.id) ? (
+                                      <> Its {linkedCount.get(inv.id)} linked receipt(s) ({formatLKR(paid)}) will be kept but unlinked.</>
+                                    ) : null}{" "}
+                                    This can&rsquo;t be undone.
+                                  </>
+                                ),
+                              confirmLabel: "Delete invoice",
+                            }}
+                          >
+                            <SubmitButton size="icon" variant="danger-ghost" aria-label={`Delete ${inv.invoiceNumber}`} title="Delete invoice"><Trash2 /></SubmitButton>
+                          </ActionForm>
                         )}
                       </div>
                     </TD>
@@ -290,7 +385,7 @@ async function InvoicesContent({ params }: { params: Promise<{ id: string }> }) 
                   </TD>
                   {canDelete && (
                     <TD>
-                      <ActionForm action={deletePayment.bind(null, p.id)} compact confirm={`Delete receipt ${p.receiptCode}? This changes the client balance.`}>
+                      <ActionForm action={deletePayment.bind(null, p.id)} compact confirm={{ title: `Delete receipt ${p.receiptCode}?`, message: <>{formatLKR(p.amount)} will be removed from the ledger and the client balance will change.</>, confirmLabel: "Delete receipt" }}>
                         <SubmitButton size="icon" variant="danger-ghost" aria-label="Delete receipt"><Trash2 /></SubmitButton>
                       </ActionForm>
                     </TD>

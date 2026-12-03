@@ -3,17 +3,25 @@ import Link from "next/link";
 import { HardHat, LogOut, Menu } from "lucide-react";
 import { logout } from "@/actions/auth";
 import { SidebarLinks } from "@/components/nav";
+import { NotificationBell } from "@/components/notification-bell";
 import { Drawer } from "@/components/ui/drawer";
 import { requireUser, type CurrentUser } from "@/lib/dal";
 import { ROLE_LABELS } from "@/lib/constants";
+import { getInvoiceAlerts } from "@/lib/queries";
 import { can } from "@/lib/rbac";
+import { todayLK } from "@/lib/utils";
 
 /** Static shell renders instantly; the session-dependent parts stream in behind Suspense. */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-screen">
       <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col bg-sidebar px-3 py-5 md:flex">
-        <Brand />
+        <div className="mb-7 flex items-center justify-between gap-2 pr-1">
+          <Brand />
+          <Suspense fallback={null}>
+            <Bell />
+          </Suspense>
+        </div>
         <Suspense fallback={<div className="px-3 text-xs text-sidebar-foreground">Loading…</div>}>
           <SidebarBody />
         </Suspense>
@@ -30,7 +38,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
 function Brand() {
   return (
-    <Link href="/dashboard" className="mb-7 flex items-center gap-2.5 px-3 text-white">
+    <Link href="/dashboard" className="flex items-center gap-2.5 px-3 text-white">
       <span className="flex size-9 items-center justify-center rounded-lg bg-gradient-to-br from-amber-400 to-accent shadow-md shadow-black/30">
         <HardHat className="size-5" />
       </span>
@@ -52,6 +60,14 @@ async function linksFor() {
   if (can(user.role, "manageUsers")) links.push({ href: "/users", label: "User Accounts", icon: "Users" });
   links.push({ href: "/account", label: "My Account", icon: "UserCircle" });
   return { user, links };
+}
+
+/** Invoice due-date alerts for the people who chase payments. */
+async function Bell({ align, className }: { align?: "left" | "right"; className?: string }) {
+  const user = await requireUser();
+  if (!can(user.role, "manageInvoices") && !can(user.role, "manageReceipts")) return null;
+  const alerts = await getInvoiceAlerts(todayLK());
+  return <NotificationBell alerts={alerts} align={align} className={className} />;
 }
 
 function initials(name: string) {
@@ -105,7 +121,9 @@ async function MobileBar() {
         triggerLabel="Open menu"
       >
         <div className="flex h-full flex-col px-3 py-5">
-          <Brand />
+          <div className="mb-7">
+            <Brand />
+          </div>
           <SidebarLinks links={links} />
           <UserFooter user={user} />
         </div>
@@ -113,7 +131,8 @@ async function MobileBar() {
       <Link href="/dashboard" className="text-sm font-semibold text-white">
         Dananjaya Construction
       </Link>
-      <span className="ml-auto flex size-8 items-center justify-center rounded-full bg-white/10 text-[11px] font-semibold text-white">{initials(user.name)}</span>
+      <Bell align="right" className="ml-auto" />
+      <span className="flex size-8 items-center justify-center rounded-full bg-white/10 text-[11px] font-semibold text-white">{initials(user.name)}</span>
     </div>
   );
 }

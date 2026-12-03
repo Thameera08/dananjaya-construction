@@ -112,6 +112,35 @@ dialog.drawer.drawer-left[open] {
   to { opacity: 1; transform: none; }
 }
 .toast-in { animation: toast-in 0.18s ease-out; }
+@keyframes toast-bar {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+.toast-bar { animation: toast-bar linear forwards; opacity: 0.6; }
+
+/* ── Confirmation modal (native <dialog>) ── */
+dialog.confirm-dialog {
+  margin: auto;
+  width: min(440px, calc(100vw - 2rem));
+  border: 1px solid var(--border);
+  border-radius: 0.875rem;
+  padding: 0;
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 24px 60px rgb(15 23 42 / 0.25);
+}
+dialog.confirm-dialog::backdrop {
+  background: rgb(15 23 42 / 0.45);
+  backdrop-filter: blur(2px);
+}
+dialog.confirm-dialog[open] { animation: confirm-in 0.16s ease-out; }
+@keyframes confirm-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ── Notification popover ── */
+.notif-panel { animation: toast-in 0.14s ease-out; }
 
 /* ── Skeleton shimmer ── */
 .skeleton {
@@ -126,5 +155,6 @@ dialog.drawer.drawer-left[open] {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  dialog.drawer[open], .toast-in, .skeleton { animation: none; }
+  dialog.drawer[open], dialog.confirm-dialog[open], .toast-in, .notif-panel, .skeleton { animation: none; }
+  .toast-bar { display: none; }
 }

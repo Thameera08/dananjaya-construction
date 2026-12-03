@@ -7,14 +7,15 @@ import type { ActionState } from "@/lib/validation";
 import { Button, type ButtonProps } from "@/components/ui/button";
 import { useDrawer } from "@/components/ui/drawer";
 import { useToast } from "@/components/toaster";
+import { useConfirm, type ConfirmOptions } from "@/components/confirm-dialog";
 import { cn } from "@/lib/utils";
 
 type Props = {
   action: (prev: ActionState, fd: FormData) => Promise<ActionState>;
   children: React.ReactNode;
   className?: string;
-  /** Native confirm() prompt before submitting (destructive actions). */
-  confirm?: string;
+  /** Confirmation dialog shown before submitting (destructive actions). */
+  confirm?: string | ConfirmOptions;
   /** Row buttons: report errors as toasts instead of an inline line. */
   compact?: boolean;
   /** Keep typed values after success (edit forms). Default: reset (create forms). */
@@ -30,6 +31,8 @@ export function ActionForm({ action, children, className, confirm, compact, keep
   const toast = useToast();
   const drawer = useDrawer();
   const seen = useRef<ActionState | null>(null);
+  const ask = useConfirm();
+  const approved = useRef(false);
 
   useEffect(() => {
     if (seen.current === state || (!state.ok && !state.error)) return;
@@ -47,7 +50,19 @@ export function ActionForm({ action, children, className, confirm, compact, keep
       action={formAction}
       className={className}
       onSubmit={(e) => {
-        if (confirm && !window.confirm(confirm)) e.preventDefault();
+        if (!confirm) return;
+        if (approved.current) {
+          approved.current = false; // confirmed re-submit: let it through
+          return;
+        }
+        e.preventDefault();
+        const form = e.currentTarget;
+        const submitter = (e.nativeEvent as SubmitEvent).submitter;
+        void ask(confirm).then((ok) => {
+          if (!ok) return;
+          approved.current = true;
+          form.requestSubmit(submitter instanceof HTMLElement ? submitter : undefined);
+        });
       }}
       // React resets uncontrolled fields after a successful action; opt out for edit forms.
       onReset={keepValues ? (e) => e.preventDefault() : undefined}

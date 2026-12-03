@@ -1,6 +1,6 @@
 import "server-only";
 import { cache } from "react";
-import { asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, lte } from "drizzle-orm";
 import { notFound } from "next/navigation";
 import { db } from "@/db";
 import {
@@ -21,7 +21,9 @@ import {
   users,
 } from "@/db/schema";
 import type { ProjectData } from "./finance";
-import { isUuid } from "./utils";
+import { invoicePaidAmount } from "./finance";
+import { D } from "./money";
+import { addDays, isUuid } from "./utils";
 
 /** Everything needed to render any project page — one round-trip batch, deduped per request. */
 export const getProjectData = cache(async (id: string) => {
@@ -150,3 +152,53 @@ export async function getExpenseLists() {
   ]);
   return { types, categories: cats.map((c) => c.name) };
 }
+
+export type InvoiceAlert = {
+  invoiceId: string;
+  invoiceNumber: string;
+  projectId: string;
+  projectTitle: string;
+  dueDate: string;
+  balance: string;
+  daysOverdue: number; // negative = days until due
+  kind: "overdue" | "due-soon";
+};
+
+/** Unpaid issued invoices that are overdue or due within `withinDays`, most urgent first. */
+export const getInvoiceAlerts = cache(async (today: string, withinDays = 7): Promise<InvoiceAlert[]> => {
+  const rows = await db
+    .select({ inv: invoices, projectTitle: projects.title })
+    .from(invoices)
+    .innerJoin(projects, eq(invoices.projectId, projects.id))
+    .where(
+      and(
+        inArray(invoices.status, ["ISSUED", "PARTIAL"]),
+        isNotNull(invoices.dueDate),
+        lte(invoices.dueDate, addDays(today, withinDays)),
+      ),
+    )
+    .orderBy(asc(invoices.dueDate));
+  if (rows.length === 0) return [];
+  const pays = await db
+    .select()
+    .from(clientPayments)
+    .where(inArray(clientPayments.invoiceId, rows.map((r) => r.inv.id)));
+  const dayMs = 86_400_000;
+  return rows.flatMap(({ inv, projectTitle }) => {
+    const balance = D(inv.amount).minus(invoicePaidAmount(inv.id, pays));
+    if (balance.lessThanOrEqualTo(0)) return [];
+    const daysOverdue = Math.round((Date.parse(today) - Date.parse(inv.dueDate!)) / dayMs);
+    return [
+      {
+        invoiceId: inv.id,
+        invoiceNumber: inv.invoiceNumber,
+        projectId: inv.projectId,
+        projectTitle,
+        dueDate: inv.dueDate!,
+        balance: balance.toFixed(2),
+        daysOverdue,
+        kind: daysOverdue > 0 ? ("overdue" as const) : ("due-soon" as const),
+      },
+    ];
+  });
+});
